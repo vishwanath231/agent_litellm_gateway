@@ -1,18 +1,20 @@
 # LiteLLM Proxy (LLM gateway) for AG-02 Sales & CRM and AG-04 Procurement & Supplier.
-# Image: ghcr.io/berriai/litellm:v1.112.1 (pinned by digest in docker-compose.yml). Docs: ../agent-backend/docs/infrastructure/litellm-setup.md
+# LiteLLM 1.112.1, run natively by run-local.sh (the Docker test harness pins the same version by digest). Docs: ../agent-backend/docs/infrastructure/litellm-setup.md
 #
 # The gateway owns MODEL ACCESS only: provider credentials, model aliases, virtual keys, rate limits, spend.
 # It owns no business logic: approvals, prices, ERP/mail writes and workflow state stay in the application.
 #
 # Every value that differs per environment comes from the environment (os.environ/...), never from this file:
-#   LLM_UPSTREAM_PROVIDER /  set by scripts/start-litellm.sh from LLM_UPSTREAM:
+#   LLM_UPSTREAM_PROVIDER /  set by scripts/resolve-env.sh from LLM_UPSTREAM:
 #   LLM_UPSTREAM_API_KEY  /    anthropic -> anthropic,  ANTHROPIC_API_KEY,         ANTHROPIC_API_BASE (api.anthropic.com)
 #   LLM_UPSTREAM_API_BASE      foundry   -> azure_ai,   ANTHROPIC_FOUNDRY_API_KEY, https://<resource>.services.ai.azure.com/anthropic
-#                            The provider key exists ONLY in this container (the application never receives it).
+#                            The provider key exists ONLY in this gateway process (the application never receives it).
 #   CLAUDE_*_MODEL           the Claude model ids (Foundry: deployment names) behind each alias (scripts/verify_models.py)
 #   LITELLM_MASTER_KEY       administration only (key provisioning); never given to an agent
-#   LITELLM_DATABASE_URL     database litellm_gateway (own role, own database; never the business database)
-#   LITELLM_REDIS_*          dedicated Redis for routing / rate-limit state shared by gateway replicas
+#   LITELLM_DATABASE_URL     the backend database manufacturing_agents, schema litellm only (?schema=litellm), as role
+#                            litellm_gateway, which has no privileges on the business schemas
+#   (no Redis)               ONE gateway process: rate-limit counters live in memory, exact, reset on restart.
+#                            Do not run a second replica or several workers: each would count separately.
 #
 # Aliases are what the application asks for. Which alias a skill uses is decided by the application's routing
 # policy (agent-backend/app/platform/model_routing.py + skill front matter), not here.
@@ -82,10 +84,6 @@ router_settings:
   # With a single deployment per alias, cooling it down would turn one provider 429 into a burst of local
   # "no deployments available" errors for every agent. Enable cooldowns when there are independent deployments.
   disable_cooldowns: true
-  # Shared state for rate limiting / routing across gateway replicas (a dedicated Redis; not the app's).
-  redis_host: os.environ/LITELLM_REDIS_HOST
-  redis_port: os.environ/LITELLM_REDIS_PORT
-  redis_password: os.environ/LITELLM_REDIS_PASSWORD
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY

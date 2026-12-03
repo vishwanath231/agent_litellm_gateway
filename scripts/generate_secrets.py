@@ -3,8 +3,8 @@
     python scripts/generate_secrets.py                                   # print what would be generated (names only)
     python scripts/generate_secrets.py --write .env --backend-env ../agent-backend/.env
 
-Generates: LITELLM_MASTER_KEY, the five virtual keys (sales, procurement, dev, eval, admin), LITELLM_DB_PASSWORD,
-LITELLM_REDIS_PASSWORD. It does NOT generate the upstream key (ANTHROPIC_API_KEY / ANTHROPIC_FOUNDRY_API_KEY: those
+Generates: LITELLM_MASTER_KEY, the five virtual keys (sales, procurement, dev, eval, admin) and LITELLM_DB_PASSWORD.
+It does NOT generate the upstream key (ANTHROPIC_API_KEY / ANTHROPIC_FOUNDRY_API_KEY: those
 come from the Anthropic Console or the Foundry portal) and never prints a value.
 
 --backend-env copies ONLY the agent-side keys (sales, procurement, eval, dev) into agent-backend's .env, the only
@@ -27,7 +27,6 @@ GENERATED = {
     "LITELLM_EVAL_API_KEY": lambda: "sk-eval-" + secrets.token_urlsafe(32),
     "LITELLM_ADMIN_API_KEY": lambda: "sk-ops-" + secrets.token_urlsafe(32),
     "LITELLM_DB_PASSWORD": lambda: secrets.token_hex(20),       # hex keeps the database URL valid
-    "LITELLM_REDIS_PASSWORD": lambda: secrets.token_hex(24),
 }
 # The application's credentials: the only gateway secrets that may be copied to agent-backend/.env.
 BACKEND_KEYS = ("LITELLM_SALES_API_KEY", "LITELLM_PROCUREMENT_API_KEY", "LITELLM_EVAL_API_KEY", "LITELLM_DEV_API_KEY")

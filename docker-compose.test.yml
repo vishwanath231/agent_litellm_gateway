@@ -1,7 +1,8 @@
 # Self-contained LiteLLM gateway TEST HARNESS (CI and local verification). Not a deployment.
 #
 # Everything is real except the model: the pinned LiteLLM image, a PostgreSQL server initialised with the SAME
-# init-litellm-db.sql used on the real server, a dedicated Redis, the SAME config.yaml and the SAME key provisioner.
+# init-litellm-db.sql used on the real server (schema litellm inside a manufacturing_agents database, no Redis),
+# the SAME config.yaml and the SAME key provisioner.
 # The Anthropic upstream is the deterministic mock (mock-anthropic), so no tokens are spent.
 # All data lives in tmpfs and disappears with `down`.
 #
@@ -28,6 +29,7 @@ services:
     environment:
       POSTGRES_USER: harness_admin
       POSTGRES_PASSWORD: harness-admin-pw
+      POSTGRES_DB: manufacturing_agents   # stands in for the backend database the gateway shares
     tmpfs: ["/var/lib/postgresql"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U harness_admin -d postgres"]
@@ -45,18 +47,20 @@ services:
       LITELLM_DB_PASSWORD: harness-gateway-pw
     volumes:
       - ./scripts:/s:ro
-    # run twice: the second run proves the script is idempotent
-    entrypoint: ["sh", "-c", "sh /s/init-litellm-db.sh && sh /s/init-litellm-db.sh"]
+    # 1. a stand-in business table (schema sales), as the backend would have; 2. init twice (proves idempotence);
+    # 3. prove the isolation: litellm_gateway can create in schema litellm but cannot read sales.
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -e
+        psql -v ON_ERROR_STOP=1 -d manufacturing_agents -c "CREATE SCHEMA IF NOT EXISTS sales; CREATE TABLE IF NOT EXISTS sales.enquiry(id int)"
+        sh /s/init-litellm-db.sh && sh /s/init-litellm-db.sh
+        export PGUSER=litellm_gateway PGPASSWORD=$$LITELLM_DB_PASSWORD
+        psql -v ON_ERROR_STOP=1 -d manufacturing_agents -c "CREATE TABLE litellm.isolation_probe(id int); DROP TABLE litellm.isolation_probe"
+        if psql -d manufacturing_agents -c "SELECT 1 FROM sales.enquiry" >/dev/null 2>&1; then echo "ISOLATION FAILED: litellm_gateway can read sales" >&2; exit 1; fi
+        echo "isolation ok: litellm_gateway owns schema litellm, has no access to sales"
     restart: "no"
-
-  litellm-redis:
-    image: redis:8.4-alpine@sha256:ff72f74e4f471df79ed920aa8bbc35efe72ff8a1f8acdc50aad5dbb9b14a4034
-    command: ["redis-server", "--requirepass", "harness-redis-pw", "--save", "", "--appendonly", "no",
-              "--maxmemory", "64mb", "--maxmemory-policy", "volatile-ttl"]
-    healthcheck:
-      test: ["CMD", "redis-cli", "-a", "harness-redis-pw", "--no-auth-warning", "ping"]
-      interval: 2s
-      retries: 30
 
   mock-anthropic:
     image: *litellm_image
@@ -78,7 +82,6 @@ services:
     entrypoint: ["sh", "/etc/litellm/scripts/start-litellm.sh"]   # the same start-up path as docker-compose.yml
     depends_on:
       litellm-db-init: {condition: service_completed_successfully}
-      litellm-redis: {condition: service_healthy}
       mock-anthropic: {condition: service_healthy}
     environment:
       <<: *test_secrets
@@ -89,19 +92,16 @@ services:
       ANTHROPIC_FOUNDRY_API_KEY: sk-ant-mock-provider-key
       ANTHROPIC_FOUNDRY_BASE_URL: http://mock-anthropic:8080/anthropic
       LITELLM_DB_PASSWORD: harness-gateway-pw
-      LITELLM_NUM_WORKERS: "2"
       CLAUDE_FAST_MODEL: claude-haiku-5-5
       CLAUDE_STANDARD_MODEL: claude-sonnet-5-5
       CLAUDE_REASONING_MODEL: claude-opus-5-5
-      LITELLM_DATABASE_URL: postgresql://litellm_gateway:harness-gateway-pw@postgres:5432/litellm_gateway
-      DATABASE_URL: postgresql://litellm_gateway:harness-gateway-pw@postgres:5432/litellm_gateway
-      LITELLM_REDIS_HOST: litellm-redis
-      LITELLM_REDIS_PORT: "6379"
-      LITELLM_REDIS_PASSWORD: harness-redis-pw
+      LITELLM_DATABASE_URL: postgresql://litellm_gateway:harness-gateway-pw@postgres:5432/manufacturing_agents?schema=litellm
+      DATABASE_URL: postgresql://litellm_gateway:harness-gateway-pw@postgres:5432/manufacturing_agents?schema=litellm
       DISABLE_ADMIN_UI: "True"
       LITELLM_LOG: INFO
       JSON_LOGS: "True"
       LITELLM_TELEMETRY: "False"
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"   # use the price map in the pinned image; no fetch from GitHub at start
     volumes:
       - ./config.yaml:/etc/litellm/config.yaml:ro
       - ./scripts:/etc/litellm/scripts:ro
