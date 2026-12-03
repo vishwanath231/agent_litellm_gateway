@@ -1,0 +1,7 @@
+# Copy to docker-compose.override.yml (git-ignored) ONLY when the agent-backend API runs on the host (uvicorn, pytest)
+# instead of in Docker. It publishes the gateway on the loopback interface only; never use 0.0.0.0.
+# agent-backend/.env then uses LITELLM_BASE_URL=http://127.0.0.1:4000.
+services:
+  litellm:
+    ports:
+      - "127.0.0.1:4000:4000"

@@ -1,0 +1,145 @@
+# litellm-gateway: the self-hosted LiteLLM Proxy through which AG-02 and AG-04 (agent-backend) reach Claude.
+#
+#   cp .env.example .env && python scripts/generate_secrets.py --write .env --backend-env ../agent-backend/.env
+#   # set the upstream key (Foundry or Anthropic), model ids and limits in .env; create the DB once (README.md)
+#   docker compose up -d                       # litellm + its Redis; litellm-provision then applies keys.yaml once
+#   docker compose --profile mock-provider up  # with the mock Anthropic upstream instead (no spend)
+#
+# Network contract with agent-backend: both projects attach to the Docker network `llm-gateway` (internal: no route
+# out). The backend's api container calls http://litellm:4000 on it with its agent virtual key. Either project may
+# be started first. Nothing is published to the host unless docker-compose.override.yml adds 127.0.0.1:4000
+# (copy docker-compose.override.example.yml; needed only when the API runs on the host instead of in Docker).
+#
+# Secrets: this project's .env holds the upstream key, the master key and the DB/Redis passwords. The application
+# holds only the two agent virtual keys (copied to agent-backend/.env by generate_secrets.py --backend-env).
+name: litellm-gateway
+
+x-litellm-image: &litellm_image ghcr.io/berriai/litellm:v1.112.1@sha256:2a7674629d3fe9307c7906a2d72488de6a875e27228fbe0332756753ec4d24b2
+
+services:
+  litellm-redis:
+    image: redis:8.4-alpine@sha256:ff72f74e4f471df79ed920aa8bbc35efe72ff8a1f8acdc50aad5dbb9b14a4034
+    # Rate-limit counters and router state only (no response cache, no persistence): losing it resets counters.
+    command: ["sh", "-c", "test -n \"$$LITELLM_REDIS_PASSWORD\" || { echo LITELLM_REDIS_PASSWORD is not set >&2; exit 1; }; exec redis-server --requirepass \"$$LITELLM_REDIS_PASSWORD\" --save '' --appendonly no --maxmemory 128mb --maxmemory-policy volatile-ttl"]
+    environment:
+      LITELLM_REDIS_PASSWORD: ${LITELLM_REDIS_PASSWORD:-}
+    networks: [gateway-internal]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$LITELLM_REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  litellm:
+    image: *litellm_image
+    # Resolves LLM_UPSTREAM and refuses to start with a missing secret (an empty master key would disable auth).
+    entrypoint: ["sh", "/etc/litellm/scripts/start-litellm.sh"]
+    depends_on:
+      litellm-redis: {condition: service_healthy}
+    environment:
+      # Upstream: LLM_UPSTREAM=anthropic (Anthropic API) or foundry (Claude deployed on Microsoft Foundry).
+      LLM_UPSTREAM: ${LLM_UPSTREAM:-anthropic}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_API_BASE: ${ANTHROPIC_API_BASE:-https://api.anthropic.com}
+      ANTHROPIC_FOUNDRY_API_KEY: ${ANTHROPIC_FOUNDRY_API_KEY:-}
+      ANTHROPIC_FOUNDRY_RESOURCE: ${ANTHROPIC_FOUNDRY_RESOURCE:-}     # <name> in https://<name>.services.ai.azure.com
+      ANTHROPIC_FOUNDRY_BASE_URL: ${ANTHROPIC_FOUNDRY_BASE_URL:-}     # alternative to RESOURCE (full .../anthropic URL)
+      CLAUDE_FAST_MODEL: ${CLAUDE_FAST_MODEL:-}
+      CLAUDE_STANDARD_MODEL: ${CLAUDE_STANDARD_MODEL:-}
+      CLAUDE_REASONING_MODEL: ${CLAUDE_REASONING_MODEL:-}
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-}
+      # Dedicated database litellm_gateway on the existing PostgreSQL server (scripts/init-litellm-db.sh, once).
+      LITELLM_DATABASE_URL: &gw_db postgresql://litellm_gateway:${LITELLM_DB_PASSWORD:-}@${DB_HOST:-host.docker.internal}:${DB_PORT:-5432}/litellm_gateway
+      DATABASE_URL: *gw_db
+      LITELLM_DB_PASSWORD: ${LITELLM_DB_PASSWORD:-}
+      LITELLM_REDIS_HOST: litellm-redis
+      LITELLM_REDIS_PORT: "6379"
+      LITELLM_REDIS_PASSWORD: ${LITELLM_REDIS_PASSWORD:-}
+      LITELLM_NUM_WORKERS: ${LITELLM_NUM_WORKERS:-2}
+      DISABLE_ADMIN_UI: "True"          # administration via the internal API only; the app's console shows usage
+      LITELLM_LOG: ${LITELLM_LOG_LEVEL:-INFO}
+      JSON_LOGS: "True"
+      LITELLM_TELEMETRY: "False"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      llm-gateway:                       # shared with agent-backend's api
+      gateway-internal:                  # redis, provisioner, mock
+      egress:                            # upstream (Anthropic / Foundry) and the host PostgreSQL
+    volumes:
+      - ./config.yaml:/etc/litellm/config.yaml:ro
+      - ./scripts:/etc/litellm/scripts:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:4000/health/readiness')"]
+      interval: 10s
+      timeout: 5s
+      start_period: 90s
+      retries: 12
+    deploy:
+      resources:
+        limits: {cpus: "2", memory: 2g}
+    stop_grace_period: 130s             # longer than request_timeout so in-flight calls finish
+    restart: unless-stopped
+
+  litellm-provision:
+    image: *litellm_image
+    depends_on:
+      litellm: {condition: service_healthy}
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-}
+      LITELLM_SALES_API_KEY: ${LITELLM_SALES_API_KEY:-}
+      LITELLM_PROCUREMENT_API_KEY: ${LITELLM_PROCUREMENT_API_KEY:-}
+      LITELLM_DEV_API_KEY: ${LITELLM_DEV_API_KEY:-}
+      LITELLM_EVAL_API_KEY: ${LITELLM_EVAL_API_KEY:-}
+      LITELLM_ADMIN_API_KEY: ${LITELLM_ADMIN_API_KEY:-}
+      # limit overrides for keys.yaml (empty = the default written in keys.yaml); the upstream key and the
+      # database passwords never reach this container
+      LLM_PROVIDER_RPM_LIMIT: ${LLM_PROVIDER_RPM_LIMIT:-}
+      LLM_PROVIDER_TPM_LIMIT: ${LLM_PROVIDER_TPM_LIMIT:-}
+      LLM_GATEWAY_DAILY_BUDGET_USD: ${LLM_GATEWAY_DAILY_BUDGET_USD:-}
+      LLM_SALES_RPM_LIMIT: ${LLM_SALES_RPM_LIMIT:-}
+      LLM_SALES_TPM_LIMIT: ${LLM_SALES_TPM_LIMIT:-}
+      LLM_SALES_MAX_PARALLEL: ${LLM_SALES_MAX_PARALLEL:-}
+      LLM_SALES_REASONING_RPM_LIMIT: ${LLM_SALES_REASONING_RPM_LIMIT:-}
+      LLM_SALES_DAILY_BUDGET_USD: ${LLM_SALES_DAILY_BUDGET_USD:-}
+      LLM_PROCUREMENT_RPM_LIMIT: ${LLM_PROCUREMENT_RPM_LIMIT:-}
+      LLM_PROCUREMENT_TPM_LIMIT: ${LLM_PROCUREMENT_TPM_LIMIT:-}
+      LLM_PROCUREMENT_MAX_PARALLEL: ${LLM_PROCUREMENT_MAX_PARALLEL:-}
+      LLM_PROCUREMENT_REASONING_RPM_LIMIT: ${LLM_PROCUREMENT_REASONING_RPM_LIMIT:-}
+      LLM_PROCUREMENT_DAILY_BUDGET_USD: ${LLM_PROCUREMENT_DAILY_BUDGET_USD:-}
+      LLM_DEV_RPM_LIMIT: ${LLM_DEV_RPM_LIMIT:-}
+      LLM_DEV_TPM_LIMIT: ${LLM_DEV_TPM_LIMIT:-}
+      LLM_DEV_DAILY_BUDGET_USD: ${LLM_DEV_DAILY_BUDGET_USD:-}
+      LLM_EVAL_RPM_LIMIT: ${LLM_EVAL_RPM_LIMIT:-}
+      LLM_EVAL_TPM_LIMIT: ${LLM_EVAL_TPM_LIMIT:-}
+      LLM_EVAL_DAILY_BUDGET_USD: ${LLM_EVAL_DAILY_BUDGET_USD:-}
+      LLM_AGENT_KEY_TTL: ${LLM_AGENT_KEY_TTL:-}
+      LLM_DEV_KEY_TTL: ${LLM_DEV_KEY_TTL:-}
+      LLM_EVAL_KEY_TTL: ${LLM_EVAL_KEY_TTL:-}
+      LLM_ADMIN_KEY_TTL: ${LLM_ADMIN_KEY_TTL:-}
+    networks: [gateway-internal]
+    volumes:
+      - ./keys.yaml:/etc/litellm/keys.yaml:ro
+      - ./scripts:/etc/litellm/scripts:ro
+    entrypoint: ["python", "/etc/litellm/scripts/provision_keys.py", "--config", "/etc/litellm/keys.yaml",
+                 "--base-url", "http://litellm:4000"]
+    restart: "no"
+
+  mock-anthropic:
+    profiles: [mock-provider]
+    image: *litellm_image
+    entrypoint: ["python", "/mock/server.py"]
+    environment:
+      MOCK_PROVIDER_KEY: ${ANTHROPIC_API_KEY:-}      # use with LLM_UPSTREAM=anthropic, ANTHROPIC_API_BASE=http://mock-anthropic:8080 and a dummy key
+      MOCK_KNOWN_MODELS: ${CLAUDE_FAST_MODEL:-},${CLAUDE_STANDARD_MODEL:-},${CLAUDE_REASONING_MODEL:-}
+    networks: [gateway-internal]
+    volumes:
+      - ./mock-anthropic:/mock:ro
+
+networks:
+  llm-gateway:
+    name: llm-gateway                    # fixed name: agent-backend declares the same network
+    internal: true
+  gateway-internal:
+    internal: true
+  egress: {}

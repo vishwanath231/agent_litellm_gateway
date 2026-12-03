@@ -1,0 +1,101 @@
+# LiteLLM Proxy (LLM gateway) for AG-02 Sales & CRM and AG-04 Procurement & Supplier.
+# Image: ghcr.io/berriai/litellm:v1.112.1 (pinned by digest in docker-compose.yml). Docs: ../agent-backend/docs/infrastructure/litellm-setup.md
+#
+# The gateway owns MODEL ACCESS only: provider credentials, model aliases, virtual keys, rate limits, spend.
+# It owns no business logic: approvals, prices, ERP/mail writes and workflow state stay in the application.
+#
+# Every value that differs per environment comes from the environment (os.environ/...), never from this file:
+#   LLM_UPSTREAM_PROVIDER /  set by scripts/start-litellm.sh from LLM_UPSTREAM:
+#   LLM_UPSTREAM_API_KEY  /    anthropic -> anthropic,  ANTHROPIC_API_KEY,         ANTHROPIC_API_BASE (api.anthropic.com)
+#   LLM_UPSTREAM_API_BASE      foundry   -> azure_ai,   ANTHROPIC_FOUNDRY_API_KEY, https://<resource>.services.ai.azure.com/anthropic
+#                            The provider key exists ONLY in this container (the application never receives it).
+#   CLAUDE_*_MODEL           the Claude model ids (Foundry: deployment names) behind each alias (scripts/verify_models.py)
+#   LITELLM_MASTER_KEY       administration only (key provisioning); never given to an agent
+#   LITELLM_DATABASE_URL     database litellm_gateway (own role, own database; never the business database)
+#   LITELLM_REDIS_*          dedicated Redis for routing / rate-limit state shared by gateway replicas
+#
+# Aliases are what the application asks for. Which alias a skill uses is decided by the application's routing
+# policy (agent-backend/app/platform/model_routing.py + skill front matter), not here.
+
+model_list:
+  # One Anthropic account = ONE deployment per alias. Do not add a second entry with the same ANTHROPIC_API_KEY to
+  # "add capacity": it shares the same organisation rate limits and only hides them. A genuinely independent
+  # deployment (another account/workspace with its own limits, or Claude on Bedrock/Vertex/Foundry) is added as a
+  # second entry with the SAME model_name; the router then balances between them (routing_strategy below).
+  - model_name: fast-model
+    litellm_params:
+      model: os.environ/CLAUDE_FAST_MODEL
+      custom_llm_provider: os.environ/LLM_UPSTREAM_PROVIDER
+      api_key: os.environ/LLM_UPSTREAM_API_KEY
+      api_base: os.environ/LLM_UPSTREAM_API_BASE
+    model_info:
+      id: anthropic-primary-fast
+      description: "Classification, intent, simple field extraction, short summaries"
+
+  - model_name: standard-model
+    litellm_params:
+      model: os.environ/CLAUDE_STANDARD_MODEL
+      custom_llm_provider: os.environ/LLM_UPSTREAM_PROVIDER
+      api_key: os.environ/LLM_UPSTREAM_API_KEY
+      api_base: os.environ/LLM_UPSTREAM_API_BASE
+    model_info:
+      id: anthropic-primary-standard
+      description: "RFQ / supplier-quotation extraction, matching assistance, drafting"
+
+  - model_name: reasoning-model
+    litellm_params:
+      model: os.environ/CLAUDE_REASONING_MODEL
+      custom_llm_provider: os.environ/LLM_UPSTREAM_PROVIDER
+      api_key: os.environ/LLM_UPSTREAM_API_KEY
+      api_base: os.environ/LLM_UPSTREAM_API_BASE
+    model_info:
+      id: anthropic-primary-reasoning
+      description: "Complex specifications, exception analysis, multi-document reasoning (escalation only)"
+
+litellm_settings:
+  # Unsupported parameters are an ERROR, never silently removed (a dropped output_config would turn a schema-checked
+  # call into free text).
+  drop_params: false
+  # Retries are owned by ONE layer: the application's LLM client (bounded, honours retry-after, counted per call).
+  # The gateway does not retry, so a failure is never retried 3 x 3 x 3 times across layers.
+  num_retries: 0
+  # Upstream timeout. Must stay BELOW the application's LLM_REQUEST_TIMEOUT_SECONDS, so the gateway answers with a
+  # clean timeout error instead of the client abandoning a request the provider is still processing.
+  request_timeout: 110
+  # Prompts and completions are customer/supplier business data: never written to gateway logs or spend logs.
+  turn_off_message_logging: true
+  redact_messages_in_exceptions: true
+  # Response caching stays OFF for business records (privacy, authorisation scope, freshness). See llm-security.md.
+  cache: false
+  # Gateway metrics at GET /metrics (Prometheus text). Verified on v1.112.1 open source: the exporter is not
+  # Enterprise-gated, but /metrics requires a key (the admin-ops key in keys.yaml is scoped to it).
+  callbacks: ["prometheus"]
+
+router_settings:
+  # Load balancing between independent deployments of the SAME alias. With one deployment per alias it is a no-op.
+  routing_strategy: simple-shuffle
+  num_retries: 0
+  timeout: 110
+  # No gateway-level fallbacks: an alias never silently becomes another model. Permitted fallbacks are declared per
+  # skill and executed by the application (which checks they are allowed for the calling key), see model-routing.md.
+  fallbacks: []
+  # With a single deployment per alias, cooling it down would turn one provider 429 into a burst of local
+  # "no deployments available" errors for every agent. Enable cooldowns when there are independent deployments.
+  disable_cooldowns: true
+  # Shared state for rate limiting / routing across gateway replicas (a dedicated Redis; not the app's).
+  redis_host: os.environ/LITELLM_REDIS_HOST
+  redis_port: os.environ/LITELLM_REDIS_PORT
+  redis_password: os.environ/LITELLM_REDIS_PASSWORD
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/LITELLM_DATABASE_URL
+  # Models come from this file only (reviewed in git); nobody adds models through the admin API at runtime.
+  store_model_in_db: false
+  store_prompts_in_spend_logs: false
+  # Fail closed: without its database the gateway cannot check virtual keys or budgets, so it refuses requests.
+  allow_requests_on_db_unavailable: false
+  max_request_size_mb: 16
+  # A request over a key's max_parallel_requests is rejected (429) at once instead of queued and retried inside
+  # the gateway: the application's admission control decides what waits.
+  disable_retry_on_max_parallel_request_limit_error: true

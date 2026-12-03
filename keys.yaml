@@ -1,0 +1,84 @@
+# Gateway identities (virtual keys) and their limits. Applied by scripts/provision_keys.py (idempotent; master key).
+#
+# One Anthropic account => ONE team. The team's limits are the account's limits minus headroom, enforced across ALL
+# keys together; each key's limits are its SHARE of the team, so one agent's backlog cannot consume the whole account
+# (procurement cannot starve sales and vice versa). Extra keys, gateway replicas or workers do NOT add provider quota.
+#
+# Numbers are ${ENV_VAR:-default}: set them from the Anthropic Console "Limits" page for the workspace whose key is in
+# ANTHROPIC_API_KEY (docs/infrastructure/llm-rate-limits.md). Defaults are deliberately small.
+#
+# Key VALUES are never in this file: each identity names the environment variable holding its key. A missing variable
+# skips that identity (reported), so a deployment provisions only what it uses.
+
+team:
+  team_id: team-anthropic-primary
+  team_alias: anthropic-primary
+  models: [fast-model, standard-model, reasoning-model]
+  rpm_limit: ${LLM_PROVIDER_RPM_LIMIT:-40}            # account requests/min x headroom
+  tpm_limit: ${LLM_PROVIDER_TPM_LIMIT:-60000}         # account (input+output) tokens/min x headroom
+  max_budget: ${LLM_GATEWAY_DAILY_BUDGET_USD:-25}     # USD, all agents together
+  budget_duration: 1d
+
+identities:
+  - alias: ag02-sales
+    env: LITELLM_SALES_API_KEY
+    agent_id: AG-02
+    purpose: AG-02 Sales & CRM runtime (API + workers)
+    models: [fast-model, standard-model, reasoning-model]
+    rpm_limit: ${LLM_SALES_RPM_LIMIT:-16}
+    tpm_limit: ${LLM_SALES_TPM_LIMIT:-24000}
+    max_parallel_requests: ${LLM_SALES_MAX_PARALLEL:-4}
+    max_budget: ${LLM_SALES_DAILY_BUDGET_USD:-10}
+    budget_duration: 1d
+    model_rpm_limit: {reasoning-model: "${LLM_SALES_REASONING_RPM_LIMIT:-4}"}
+    duration: ${LLM_AGENT_KEY_TTL:-90d}
+
+  - alias: ag04-procurement
+    env: LITELLM_PROCUREMENT_API_KEY
+    agent_id: AG-04
+    purpose: AG-04 Procurement & Supplier runtime (API + workers)
+    models: [fast-model, standard-model, reasoning-model]
+    rpm_limit: ${LLM_PROCUREMENT_RPM_LIMIT:-16}
+    tpm_limit: ${LLM_PROCUREMENT_TPM_LIMIT:-24000}
+    max_parallel_requests: ${LLM_PROCUREMENT_MAX_PARALLEL:-4}
+    max_budget: ${LLM_PROCUREMENT_DAILY_BUDGET_USD:-10}
+    budget_duration: 1d
+    model_rpm_limit: {reasoning-model: "${LLM_PROCUREMENT_REASONING_RPM_LIMIT:-4}"}
+    duration: ${LLM_AGENT_KEY_TTL:-90d}
+
+  - alias: dev-test
+    env: LITELLM_DEV_API_KEY
+    agent_id: DEV
+    purpose: Developer smoke tests (never the agents' runtime)
+    models: [fast-model, standard-model]
+    rpm_limit: ${LLM_DEV_RPM_LIMIT:-4}
+    tpm_limit: ${LLM_DEV_TPM_LIMIT:-6000}
+    max_parallel_requests: 1
+    max_budget: ${LLM_DEV_DAILY_BUDGET_USD:-1}
+    budget_duration: 1d
+    duration: ${LLM_DEV_KEY_TTL:-30d}
+
+  - alias: evaluation
+    env: LITELLM_EVAL_API_KEY
+    agent_id: EVAL
+    purpose: Skill evaluation jobs (python -m app.platform.skill_eval --yes)
+    models: [fast-model, standard-model, reasoning-model]
+    rpm_limit: ${LLM_EVAL_RPM_LIMIT:-4}
+    tpm_limit: ${LLM_EVAL_TPM_LIMIT:-6000}
+    max_parallel_requests: 1
+    max_budget: ${LLM_EVAL_DAILY_BUDGET_USD:-3}
+    budget_duration: 1d
+    duration: ${LLM_EVAL_KEY_TTL:-30d}
+
+  # Read-only operations identity: health, usage and metrics. It cannot call models or manage keys. Key management
+  # itself uses the master key, held only by infrastructure administrators (never by the application).
+  - alias: admin-ops
+    env: LITELLM_ADMIN_API_KEY
+    agent_id: OPS
+    purpose: Gateway health / usage / metrics for the platform console (read-only)
+    team: false
+    models: [no-default-models]
+    # Deliberately excludes /model/info (deployment parameters), /key/*, /team/*, /user/*, /config/*.
+    allowed_routes: [/health/readiness, /health/liveliness, /spend/logs, /metrics, /metrics/]
+    rpm_limit: 120
+    duration: ${LLM_ADMIN_KEY_TTL:-30d}

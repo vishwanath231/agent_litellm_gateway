@@ -1,0 +1,138 @@
+# Self-contained LiteLLM gateway TEST HARNESS (CI and local verification). Not a deployment.
+#
+# Everything is real except the model: the pinned LiteLLM image, a PostgreSQL server initialised with the SAME
+# init-litellm-db.sql used on the real server, a dedicated Redis, the SAME config.yaml and the SAME key provisioner.
+# The Anthropic upstream is the deterministic mock (mock-anthropic), so no tokens are spent.
+# All data lives in tmpfs and disappears with `down`.
+#
+#   docker compose -f docker-compose.test.yml -p llmgw-test up -d --wait
+#   (in ../agent-backend) LITELLM_TEST_BASE_URL=http://127.0.0.1:4400 .venv/Scripts/python -m pytest tests/gateway -q
+#   docker compose -f docker-compose.test.yml -p llmgw-test down
+#
+# Test-only secrets below are fixed, public and worthless outside this harness.
+name: llmgw-test
+
+x-litellm-image: &litellm_image ghcr.io/berriai/litellm:v1.112.1@sha256:2a7674629d3fe9307c7906a2d72488de6a875e27228fbe0332756753ec4d24b2
+
+x-test-secrets: &test_secrets
+  LITELLM_MASTER_KEY: sk-test-master-0000000000000000000000000000
+  LITELLM_SALES_API_KEY: sk-test-sales-11111111111111111111111111111
+  LITELLM_PROCUREMENT_API_KEY: sk-test-proc-222222222222222222222222222222
+  LITELLM_DEV_API_KEY: sk-test-dev-3333333333333333333333333333333
+  LITELLM_EVAL_API_KEY: sk-test-eval-444444444444444444444444444444
+  LITELLM_ADMIN_API_KEY: sk-test-admin-55555555555555555555555555555
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: harness_admin
+      POSTGRES_PASSWORD: harness-admin-pw
+    tmpfs: ["/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U harness_admin -d postgres"]
+      interval: 2s
+      retries: 30
+
+  litellm-db-init:
+    image: postgres:18-alpine
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      PGHOST: postgres
+      PGUSER: harness_admin
+      PGPASSWORD: harness-admin-pw
+      LITELLM_DB_PASSWORD: harness-gateway-pw
+    volumes:
+      - ./scripts:/s:ro
+    # run twice: the second run proves the script is idempotent
+    entrypoint: ["sh", "-c", "sh /s/init-litellm-db.sh && sh /s/init-litellm-db.sh"]
+    restart: "no"
+
+  litellm-redis:
+    image: redis:8.4-alpine@sha256:ff72f74e4f471df79ed920aa8bbc35efe72ff8a1f8acdc50aad5dbb9b14a4034
+    command: ["redis-server", "--requirepass", "harness-redis-pw", "--save", "", "--appendonly", "no",
+              "--maxmemory", "64mb", "--maxmemory-policy", "volatile-ttl"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "harness-redis-pw", "--no-auth-warning", "ping"]
+      interval: 2s
+      retries: 30
+
+  mock-anthropic:
+    image: *litellm_image
+    entrypoint: ["python", "/mock/server.py"]
+    environment:
+      MOCK_PROVIDER_KEY: sk-ant-mock-provider-key
+      MOCK_KNOWN_MODELS: claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5
+    volumes:
+      - ./mock-anthropic:/mock:ro
+    ports:
+      - "127.0.0.1:4480:8080"   # test inspection only (/__mock/requests)
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 2s
+      retries: 30
+
+  litellm:
+    image: *litellm_image
+    entrypoint: ["sh", "/etc/litellm/scripts/start-litellm.sh"]   # the same start-up path as docker-compose.yml
+    depends_on:
+      litellm-db-init: {condition: service_completed_successfully}
+      litellm-redis: {condition: service_healthy}
+      mock-anthropic: {condition: service_healthy}
+    environment:
+      <<: *test_secrets
+      # HARNESS_UPSTREAM=foundry makes the mock play Microsoft Foundry (/anthropic/v1/messages via LiteLLM's azure_ai)
+      LLM_UPSTREAM: ${HARNESS_UPSTREAM:-anthropic}
+      ANTHROPIC_API_KEY: sk-ant-mock-provider-key
+      ANTHROPIC_API_BASE: http://mock-anthropic:8080
+      ANTHROPIC_FOUNDRY_API_KEY: sk-ant-mock-provider-key
+      ANTHROPIC_FOUNDRY_BASE_URL: http://mock-anthropic:8080/anthropic
+      LITELLM_DB_PASSWORD: harness-gateway-pw
+      LITELLM_NUM_WORKERS: "2"
+      CLAUDE_FAST_MODEL: claude-haiku-5-5
+      CLAUDE_STANDARD_MODEL: claude-sonnet-5-5
+      CLAUDE_REASONING_MODEL: claude-opus-5-5
+      LITELLM_DATABASE_URL: postgresql://litellm_gateway:harness-gateway-pw@postgres:5432/litellm_gateway
+      DATABASE_URL: postgresql://litellm_gateway:harness-gateway-pw@postgres:5432/litellm_gateway
+      LITELLM_REDIS_HOST: litellm-redis
+      LITELLM_REDIS_PORT: "6379"
+      LITELLM_REDIS_PASSWORD: harness-redis-pw
+      DISABLE_ADMIN_UI: "True"
+      LITELLM_LOG: INFO
+      JSON_LOGS: "True"
+      LITELLM_TELEMETRY: "False"
+    volumes:
+      - ./config.yaml:/etc/litellm/config.yaml:ro
+      - ./scripts:/etc/litellm/scripts:ro
+    ports:
+      - "127.0.0.1:4400:4000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:4000/health/readiness')"]
+      interval: 5s
+      timeout: 5s
+      start_period: 60s
+      retries: 30
+
+  litellm-provision:
+    image: *litellm_image
+    depends_on:
+      litellm: {condition: service_healthy}
+    environment:
+      <<: *test_secrets
+      LLM_PROVIDER_RPM_LIMIT: "200"      # the harness drives many requests; real limits come from the Console
+      LLM_PROVIDER_TPM_LIMIT: "2000000"
+      LLM_SALES_RPM_LIMIT: "100"
+      LLM_SALES_TPM_LIMIT: "1000000"
+      LLM_PROCUREMENT_RPM_LIMIT: "100"
+      LLM_PROCUREMENT_TPM_LIMIT: "1000000"
+      LLM_DEV_RPM_LIMIT: "100"
+      LLM_DEV_TPM_LIMIT: "1000000"
+      LLM_EVAL_RPM_LIMIT: "100"
+      LLM_EVAL_TPM_LIMIT: "1000000"
+    volumes:
+      - ./keys.yaml:/etc/litellm/keys.yaml:ro
+      - ./scripts:/etc/litellm/scripts:ro
+    entrypoint: ["python", "/etc/litellm/scripts/provision_keys.py", "--config", "/etc/litellm/keys.yaml",
+                 "--base-url", "http://litellm:4000"]
+    restart: "no"

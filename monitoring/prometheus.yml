@@ -1,0 +1,19 @@
+# Example Prometheus scrape config for the app and the LiteLLM gateway (docs/infrastructure/llm-monitoring.md).
+# Run Prometheus on the llm-internal network (and the default network for the api). Never expose either endpoint.
+# The LiteLLM endpoint needs the read-only admin-ops key (LITELLM_ADMIN_API_KEY), mounted as a file, never inline.
+global:
+  scrape_interval: 30s
+
+scrape_configs:
+  - job_name: agent-backend
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:8000"]
+
+  - job_name: litellm
+    metrics_path: /metrics/          # trailing slash: /metrics redirects on v1.112.1
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/litellm_admin_api_key
+    static_configs:
+      - targets: ["litellm:4000"]
