@@ -19,9 +19,10 @@ OUT = Path(os.environ.get("C2_KEYS_FILE", "c2_keys.env"))  # keep it outside the
 M = {"Authorization": "Bearer " + os.environ["LITELLM_MASTER_KEY"]}
 ALL = ["fast-model", "standard-model", "reasoning-model"]
 KEYS = {
-    "C2_KEY": {"key_alias": "c2-validation", "models": ALL, "max_budget": 2.00, "budget_duration": "1d", "rpm_limit": 10,
+    "C2_KEY": {"key_alias": os.environ.get("C2_KEY_ALIAS", "c2-validation"), "models": ALL,
+               "max_budget": float(os.environ.get("C2_MAX_BUDGET", "2.00")), "budget_duration": "1d", "rpm_limit": 10,
                "max_parallel_requests": 1, "duration": "24h",
-               "metadata": {"purpose": "C2 live validation (approved 04-Dec-2026): stop 1.00, ceiling 2.00", "agent_id": "C2"}},
+               "metadata": {"purpose": os.environ.get("C2_PURPOSE", "C2 live validation"), "agent_id": "C2"}},
     "C2_RPM1_KEY": {"key_alias": "c2-rpm1", "models": ["fast-model"], "max_budget": 0.05, "budget_duration": "1d", "rpm_limit": 1,
                     "max_parallel_requests": 1, "duration": "24h", "metadata": {"purpose": "C2-08 rate-limit check", "agent_id": "C2"}},
 }
