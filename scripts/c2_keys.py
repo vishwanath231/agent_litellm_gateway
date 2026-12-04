@@ -18,14 +18,19 @@ GW = "http://127.0.0.1:4000"
 OUT = Path(os.environ.get("C2_KEYS_FILE", "c2_keys.env"))  # keep it outside the repository (e.g. a temp dir)
 M = {"Authorization": "Bearer " + os.environ["LITELLM_MASTER_KEY"]}
 ALL = ["fast-model", "standard-model", "reasoning-model"]
+# C13: C2_MODELS=fast-model (Haiku only), C2_RPM=10, C2_SKIP_RPM1=1 (no second key). Defaults = the C2 set-up.
+MODELS = [m.strip() for m in os.environ.get("C2_MODELS", ",".join(ALL)).split(",") if m.strip()]
 KEYS = {
-    "C2_KEY": {"key_alias": os.environ.get("C2_KEY_ALIAS", "c2-validation"), "models": ALL,
-               "max_budget": float(os.environ.get("C2_MAX_BUDGET", "2.00")), "budget_duration": "1d", "rpm_limit": 10,
+    "C2_KEY": {"key_alias": os.environ.get("C2_KEY_ALIAS", "c2-validation"), "models": MODELS,
+               "max_budget": float(os.environ.get("C2_MAX_BUDGET", "2.00")), "budget_duration": "1d",
+               "rpm_limit": int(os.environ.get("C2_RPM", "10")),
                "max_parallel_requests": 1, "duration": "24h",
                "metadata": {"purpose": os.environ.get("C2_PURPOSE", "C2 live validation"), "agent_id": "C2"}},
     "C2_RPM1_KEY": {"key_alias": "c2-rpm1", "models": ["fast-model"], "max_budget": 0.05, "budget_duration": "1d", "rpm_limit": 1,
                     "max_parallel_requests": 1, "duration": "24h", "metadata": {"purpose": "C2-08 rate-limit check", "agent_id": "C2"}},
 }
+if os.environ.get("C2_SKIP_RPM1") == "1":
+    KEYS.pop("C2_RPM1_KEY")
 
 
 def read_env() -> dict:
