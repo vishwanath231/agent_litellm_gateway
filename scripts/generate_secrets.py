@@ -26,6 +26,8 @@ GENERATED = {
     "LITELLM_DEV_API_KEY": lambda: "sk-dev-" + secrets.token_urlsafe(32),
     "LITELLM_EVAL_API_KEY": lambda: "sk-eval-" + secrets.token_urlsafe(32),
     "LITELLM_ADMIN_API_KEY": lambda: "sk-ops-" + secrets.token_urlsafe(32),
+    # LiteLLM admin UI login (with UI_USERNAME); without it the UI would accept the master key instead
+    "UI_PASSWORD": lambda: secrets.token_urlsafe(24),
     "LITELLM_DB_PASSWORD": lambda: secrets.token_hex(20),       # hex keeps the database URL valid
 }
 # The application's credentials: the only gateway secrets that may be copied to agent-backend/.env.
