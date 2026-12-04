@@ -38,7 +38,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PROVIDER_KEY = os.environ.get("MOCK_PROVIDER_KEY", "")
-KNOWN_MODELS = [m.strip() for m in os.environ.get("MOCK_KNOWN_MODELS", "claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5").split(",") if m.strip()]
+KNOWN_MODELS = [m.strip() for m in os.environ.get("MOCK_KNOWN_MODELS", "claude-haiku-5-5,claude-sonnet-5-5").split(",") if m.strip()]
 MAX_RECORDED = 500
 MARKER = re.compile(r"\[\[mock:([^\]]*)\]\]")
 
