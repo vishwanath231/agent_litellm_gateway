@@ -67,7 +67,7 @@ services:
     entrypoint: ["python", "/mock/server.py"]
     environment:
       MOCK_PROVIDER_KEY: sk-ant-mock-provider-key
-      MOCK_KNOWN_MODELS: claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5
+      MOCK_KNOWN_MODELS: claude-haiku-5-5,claude-sonnet-5-5
     volumes:
       - ./mock-anthropic:/mock:ro
     ports:
@@ -94,7 +94,7 @@ services:
       LITELLM_DB_PASSWORD: harness-gateway-pw
       CLAUDE_FAST_MODEL: claude-haiku-5-5
       CLAUDE_STANDARD_MODEL: claude-sonnet-5-5
-      CLAUDE_REASONING_MODEL: claude-opus-5-5
+      CLAUDE_REASONING_MODEL: claude-sonnet-5-5
       LITELLM_DATABASE_URL: postgresql://litellm_gateway:harness-gateway-pw@postgres:5432/manufacturing_agents?schema=litellm
       DATABASE_URL: postgresql://litellm_gateway:harness-gateway-pw@postgres:5432/manufacturing_agents?schema=litellm
       DISABLE_ADMIN_UI: "True"
