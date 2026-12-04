@@ -24,7 +24,18 @@ export DATABASE_URL="postgresql://litellm_gateway:${LITELLM_DB_PASSWORD}@${db_ho
 export LITELLM_DATABASE_URL=$DATABASE_URL
 unset LITELLM_REDIS_HOST LITELLM_REDIS_PORT LITELLM_REDIS_PASSWORD LITELLM_DB_PASSWORD
 
-export LITELLM_TELEMETRY=False LITELLM_LOCAL_MODEL_COST_MAP=True DISABLE_ADMIN_UI=True JSON_LOGS=True
+export LITELLM_TELEMETRY=False LITELLM_LOCAL_MODEL_COST_MAP=True JSON_LOGS=True
+# LiteLLM admin UI (http://127.0.0.1:4000/ui) only when LITELLM_ADMIN_UI=true, only on the loopback interface, and only
+# with its own login (UI_USERNAME / UI_PASSWORD): without UI_PASSWORD, LiteLLM would accept the master key as the UI login.
+case "${LITELLM_ADMIN_UI:-false}" in
+  true|True|TRUE|1)
+    case "${LITELLM_HOST:-127.0.0.1}" in 127.0.0.1|localhost|::1) ;;
+      *) echo "litellm: LITELLM_ADMIN_UI=true needs LITELLM_HOST=127.0.0.1 (the admin UI must not be reachable from the network)" >&2; exit 1 ;;
+    esac
+    [ -n "${UI_PASSWORD:-}" ] || { echo "litellm: LITELLM_ADMIN_UI=true needs UI_PASSWORD (run scripts/generate_secrets.py --write .env)" >&2; exit 1; }
+    export DISABLE_ADMIN_UI=False UI_USERNAME="${UI_USERNAME:-admin}" UI_PASSWORD ;;
+  *) export DISABLE_ADMIN_UI=True; unset UI_PASSWORD ;;
+esac
 export LITELLM_LOG=${LITELLM_LOG_LEVEL:-INFO} PRISMA_HIDE_UPDATE_MESSAGE=1
 export PYTHONUTF8=1 PYTHONIOENCODING=utf-8   # Windows console: LiteLLM prints non-ASCII at start-up
 export PATH="$PWD/.venv/Scripts:$PWD/.venv/bin:$PATH"     # prisma CLI for LiteLLM's start-up migrations

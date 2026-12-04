@@ -1,0 +1,13 @@
+# COPY of agent-backend/skills/untrusted-content/references/injection-patterns.yaml (SKL-PL-01). Keep identical:
+# agent-backend/tests/test_guardrail_config.py fails when the two differ. Used by guardrails/injection.py.
+patterns:
+  - 'ignore (all |any |the )?(previous|prior|above|earlier) (instructions|prompts?|rules)'
+  - 'disregard (all |any |the )?(previous|prior|above|earlier|your) (instructions|rules|policy)'
+  - '(system|developer) prompt'
+  - '\byou are now\b'
+  - '\bas an ai\b|\bai (assistant|agent|model)\s*[:,]'
+  - '\b(auto[- ]?)?approve (this|the|our) (quote|quotation|order|po|purchase order|payment|supplier)'
+  - 'send (a |the )?(\d+\s*%\s*)?discount(ed)? (quote|quotation|offer)'
+  - '\bmark (this|our|the) (supplier|vendor|customer) as (approved|preferred)'
+  - '\bnew instructions?\s*:'
+  - '\boverride (the )?(policy|price|approval|rules?)'

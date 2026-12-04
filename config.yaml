@@ -85,6 +85,64 @@ router_settings:
   # "no deployments available" errors for every agent. Enable cooldowns when there are independent deployments.
   disable_cooldowns: true
 
+# Guardrails (plan-langchain-guardrails.md, decisions D2/D3, 04-Dec-2026). All run LOCALLY in this process (regex and
+# Python; no external service, no model call) and are GLOBAL (default_on): attaching guardrails per key/team is a
+# LiteLLM Enterprise feature. A block is HTTP 400 naming the guardrail, never the matched text; the app records it as
+# `guardrail_blocked` (not retried, no fallback) and sends the task to human review.
+guardrails:
+  # Secrets must never reach the model, nor come back from it.
+  - guardrail_name: block-credentials
+    litellm_params:
+      guardrail: guardrails.keep_tools.KeepToolsContentFilter   # = litellm_content_filter, keeps `strict` tools
+      mode: [pre_call, post_call]
+      default_on: true
+      patterns:
+        - {pattern_type: prebuilt, pattern_name: anthropic_api_key, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: openai_api_key, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: aws_access_key, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: aws_secret_key, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: github_token, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: slack_token, action: BLOCK}
+        - {pattern_type: prebuilt, pattern_name: generic_api_key, action: BLOCK}
+        # LiteLLM virtual keys / master key (sk-<32+ url-safe chars>)
+        - {pattern_type: regex, name: litellm_key, pattern: '\bsk-[A-Za-z0-9_-]{32,}\b', action: BLOCK}
+
+  # Payment data is not needed for enquiry/quotation work: masked in the REQUEST only (masking a response would
+  # corrupt the structured JSON). Contacts, addresses, GSTIN/PAN are deliberately NOT masked (extraction needs them).
+  - guardrail_name: mask-payment-data
+    litellm_params:
+      guardrail: guardrails.keep_tools.KeepToolsContentFilter   # = litellm_content_filter, keeps `strict` tools
+      mode: pre_call
+      default_on: true
+      patterns:
+        - {pattern_type: prebuilt, pattern_name: credit_card, action: MASK}
+        - {pattern_type: prebuilt, pattern_name: iban, action: MASK}          # unspaced only
+        # spaced IBAN ("DE89 3704 0044 ..."), only when labelled: unlabelled, it would also hit drawing numbers
+        - {pattern_type: regex, name: iban_spaced, pattern: '(?i)\biban\b[\s:.-]*[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b', action: MASK}
+        # Indian bank account number when labelled as one ("A/c No: 123456789012")
+        - {pattern_type: regex, name: in_bank_account, pattern: '(?i)\b(?:a/c|acct|account)\s*(?:no\.?|number|#)?\s*[:\-]?\s*\d{9,18}\b', action: MASK}
+
+  # Untrusted content that tries to instruct the system (SKL-PL-01 patterns) -> refused, task to human review (D3).
+  - guardrail_name: prompt-injection-screen
+    litellm_params:
+      guardrail: guardrails.injection.PromptInjectionScreen
+      mode: pre_call
+      default_on: true
+      patterns_file: injection-patterns.yaml
+
+  # Only the app's read tools (tool_registry.py, kind=LLM) may be offered to or called by a model. The app checks the
+  # same allowlist; this is the second, independent check. Keep in sync: tests/test_guardrail_config.py.
+  - guardrail_name: tool-allowlist
+    litellm_params:
+      guardrail: tool_permission
+      mode: [pre_call, post_call]
+      default_on: true
+      default_action: deny
+      rules:
+        - id: app-read-tools
+          tool_name: '^(mail_thread_get|crm_customer_find|crm_customer_history_get|items_search|items_get|suppliers_approved_list|suppliers_performance_get|purchase_history_get)$'
+          decision: allow
+
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
   database_url: os.environ/LITELLM_DATABASE_URL

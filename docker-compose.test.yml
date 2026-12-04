@@ -104,6 +104,7 @@ services:
       LITELLM_LOCAL_MODEL_COST_MAP: "True"   # use the price map in the pinned image; no fetch from GitHub at start
     volumes:
       - ./config.yaml:/etc/litellm/config.yaml:ro
+      - ./guardrails:/etc/litellm/guardrails:ro
       - ./scripts:/etc/litellm/scripts:ro
     ports:
       - "127.0.0.1:4400:4000"
