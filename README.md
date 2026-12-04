@@ -15,6 +15,7 @@ The application holds only the agent virtual keys and calls `http://127.0.0.1:40
 | `run-local.sh` | start the gateway (foreground); applies LiteLLM's schema migrations on the first start or with `--migrate` |
 | `provision-keys.sh` | apply `keys.yaml` to the running gateway (idempotent; `--check` reports drift) |
 | `config.yaml` | aliases `fast-model` / `standard-model` / `reasoning-model` → `CLAUDE_*_MODEL`; no retries or fallbacks in the router; no prompt logging |
+| `guardrails/` | gateway guardrails (ADR-024): `injection.py` (prompt-injection screen), `injection-patterns.yaml` (copy of SKL-PL-01), `keep_tools.py` (content filter that keeps `strict` tool schemas). Wired in `config.yaml` → `guardrails:` |
 | `keys.yaml` | team plus identities (AG-02, AG-04, dev, eval, admin-ops), each with limits, budget and expiry; values come from `.env` |
 | `scripts/init-litellm-db.sh` / `.sql` | role `litellm_gateway` and schema `litellm` in `manufacturing_agents` (idempotent, never drops) |
 | `scripts/resolve-env.sh`, `scripts/load-env.sh` | resolve `LLM_UPSTREAM=anthropic\|foundry`, refuse missing secrets; read `.env` without executing it |

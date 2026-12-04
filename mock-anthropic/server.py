@@ -17,6 +17,7 @@ Behaviour is selected by markers in the request text, so tests can drive LiteLLM
     [[mock:context_window]]             400 invalid_request_error "prompt is too long"
     [[mock:json=<base64 JSON>]]         return exactly this JSON as the text answer
     [[mock:tool=<name>:<base64 JSON>]]  answer with a tool_use block (only if that tool was offered)
+    [[mock:rogue_tool=<name>]]          answer with a tool_use block for a tool that was NOT offered (guardrail tests)
 Without markers: a JSON instance synthesised from output_config.format.schema, else a short text.
 
 Inspection (test harness only): GET /__mock/requests, POST /__mock/reset.
@@ -157,6 +158,9 @@ def answer(body: dict) -> tuple[int, dict, dict]:
     if "refusal" in d:
         stop = "refusal"
         content = [{"type": "text", "text": ""}]
+    elif "rogue_tool" in d:
+        stop = "tool_use"
+        content = [{"type": "tool_use", "id": f"toolu_{uuid.uuid4().hex[:20]}", "name": d["rogue_tool"], "input": {}}]
     elif "tool" in d:
         name, _, b64 = d["tool"].partition(":")
         if name in offered:
